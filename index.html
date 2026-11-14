@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Code Reviewer</title>
+<style>
+  :root { --bg:#0f1115; --panel:#171a21; --line:#2a2f3a; --text:#e6e8ee; --muted:#9aa3b2; --accent:#7aa2ff;
+          --high:#ff6b6b; --medium:#f7b955; --low:#6fcf97; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width: 1100px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { margin:0 0 4px; font-size: 28px; }
+  h2 { margin:0 0 8px; font-size:13px; font-weight:600; color:var(--muted); }
+  p.lead { margin:0 0 24px; color:var(--muted); }
+  .grid { display:grid; gap:20px; grid-template-columns: 1fr 1fr; }
+  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  label { display:block; font-size:13px; color:var(--muted); margin:0 0 6px; }
+  textarea, input, select { width:100%; background:#0b0d11; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:10px; font:13px/1.45 ui-monospace, Consolas, monospace; }
+  textarea { min-height: 380px; resize: vertical; tab-size: 2; }
+  .row { display:flex; gap:10px; margin-top:12px; align-items:end; flex-wrap:wrap; }
+  .row > div { flex:1; min-width:140px; }
+  button { background:var(--accent); color:#0b0d11; border:0; border-radius:8px; padding:10px 16px; font-weight:600; cursor:pointer; }
+  button.secondary { background:transparent; color:var(--text); border:1px solid var(--line); }
+  button:disabled { opacity:.6; cursor:wait; }
+  button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .score { font-size:34px; font-weight:700; }
+  .finding { border-left:4px solid var(--line); padding:10px 12px; margin:10px 0; background:#11141a; border-radius:0 8px 8px 0; }
+  .finding.high { border-color:var(--high); } .finding.medium { border-color:var(--medium); } .finding.low { border-color:var(--low); }
+  .tag { display:inline-block; font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:.04em; padding:1px 7px; border-radius:99px; margin-right:6px; background:#222833; }
+  .high .tag.sev { color:var(--high); } .medium .tag.sev { color:var(--medium); } .low .tag.sev { color:var(--low); }
+  pre { white-space:pre-wrap; background:#0b0d11; border:1px solid var(--line); border-radius:6px; padding:8px; margin:8px 0 0; font-size:12.5px; }
+  .muted { color:var(--muted); font-size:13px; }
+  .error { color:var(--high); }
+  details { margin-top:12px; }
+  a { color:var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>AI Code Reviewer</h1>
+  <p class="lead">Paste code. Get a severity-ranked list of bugs, security issues and fixes from Claude.</p>
+
+  <div class="grid">
+    <section class="panel" aria-labelledby="in-h">
+      <h2 id="in-h"><label for="code" style="margin:0">Your code</label></h2>
+      <textarea id="code" spellcheck="false" placeholder="Paste code here…"></textarea>
+      <div class="row">
+        <div>
+          <label for="lang">Language</label>
+          <select id="lang">
+            <option>Auto-detect</option><option>JavaScript</option><option>TypeScript</option><option>Python</option>
+            <option>Java</option><option>C#</option><option>Go</option><option>PHP</option><option>SQL</option><option>HTML/CSS</option>
+          </select>
+        </div>
+        <div>
+          <label for="focus">Focus</label>
+          <select id="focus">
+            <option value="all">Bugs + security + quality</option>
+            <option value="bugs">Bugs only</option>
+            <option value="security">Security only</option>
+          </select>
+        </div>
+      </div>
+      <details>
+        <summary class="muted">Your Anthropic API key (needed for live reviews)</summary>
+        <label for="key" style="margin-top:8px">Stored only in this browser (localStorage). Sent only to api.anthropic.com.</label>
+        <input id="key" type="password" autocomplete="off" placeholder="sk-ant-…">
+      </details>
+      <div class="row">
+        <button id="review">Review code</button>
+        <button id="demo" class="secondary">Show demo review</button>
+      </div>
+    </section>
+
+    <section class="panel" aria-live="polite" aria-labelledby="out-h">
+      <h2 id="out-h">Review</h2>
+      <div id="out" class="muted">Paste code and press <b>Review code</b>, or press <b>Show demo review</b> to see a sample without a key.</div>
+    </section>
+  </div>
+
+  <p class="muted" style="margin-top:24px">Built by Joel Agith with AI-assisted development · Model: Claude Opus 5.5 · <a href="https://github.com/photographicode/ai-code-reviewer">Source</a></p>
+</main>
+
+<script type="module">
+const MODEL = "claude-opus-5-5";
+const $ = (id) => document.getElementById(id);
+
+const SAMPLE_CODE = `// Login handler
+app.post("/login", async (req, res) => {
+  const { email, password } = req.body;
+  const user = await db.query("SELECT * FROM users WHERE email = '" + email + "'");
+  if (user.password == password) {
+    res.cookie("session", user.id);
+    return res.send("ok");
+  }
+  res.status(401).send("Wrong password for " + email);
+});`;
+
+const SAMPLE_REVIEW = {
+  summary: "Login works for the happy path but has a SQL injection hole, compares plain-text passwords, and sets an unsigned session cookie anyone can forge.",
+  score: 3,
+  findings: [
+    { severity: "high", category: "security", line: 4, title: "SQL injection in email lookup",
+      explanation: "The email is pasted straight into the SQL string. An attacker can log in as anyone with an email like ' OR '1'='1.",
+      fix: "const [user] = await db.query(\"SELECT * FROM users WHERE email = ?\", [email]);" },
+    { severity: "high", category: "security", line: 5, title: "Plain-text password comparison",
+      explanation: "Passwords appear to be stored unhashed, and == allows type coercion. A database leak exposes every password.",
+      fix: "if (user && await bcrypt.compare(password, user.passwordHash)) { … }" },
+    { severity: "high", category: "security", line: 6, title: "Forgeable session cookie",
+      explanation: "The cookie holds the raw user id with no signature, so anyone can set session=1 and become user 1.",
+      fix: "res.cookie(\"session\", signedToken, { httpOnly: true, secure: true, sameSite: \"lax\" });" },
+    { severity: "medium", category: "bug", line: 5, title: "Crash when the user doesn't exist",
+      explanation: "db.query returns rows; if none match, user.password throws and the request fails with a 500.",
+      fix: "if (!user) return res.status(401).send(\"Wrong email or password\");" },
+    { severity: "low", category: "security", line: 9, title: "Error message reveals which emails exist",
+      explanation: "Echoing the email lets attackers test which accounts are registered.",
+      fix: "res.status(401).send(\"Wrong email or password\");" },
+  ],
+};
+
+const SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["summary", "score", "findings"],
+  properties: {
+    summary: { type: "string" },
+    score: { type: "integer", description: "Overall quality 1-10" },
+    findings: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["severity", "category", "line", "title", "explanation", "fix"],
+        properties: {
+          severity: { type: "string", enum: ["high", "medium", "low"] },
+          category: { type: "string", enum: ["bug", "security", "performance", "quality"] },
+          line: { type: "integer", description: "1-based line number, 0 if not tied to a line" },
+          title: { type: "string" },
+          explanation: { type: "string" },
+          fix: { type: "string", description: "Corrected code snippet" },
+        },
+      },
+    },
+  },
+};
+
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const ORDER = { high: 0, medium: 1, low: 2 };
+
+function render(r) {
+  const findings = [...r.findings].sort((a, b) => ORDER[a.severity] - ORDER[b.severity]);
+  const counts = ["high", "medium", "low"].map((s) => `${findings.filter((f) => f.severity === s).length} ${s}`).join(" · ");
+  return `<div><span class="score">${esc(r.score)}/10</span> <span class="muted">${counts}</span></div>
+    <p>${esc(r.summary)}</p>` +
+    (findings.length ? findings.map((f) => `<article class="finding ${esc(f.severity)}">
+      <div><span class="tag sev">${esc(f.severity)}</span><span class="tag">${esc(f.category)}</span>${f.line ? `<span class="muted">line ${esc(f.line)}</span>` : ""}</div>
+      <strong>${esc(f.title)}</strong>
+      <div>${esc(f.explanation)}</div>
+      <pre><code>${esc(f.fix)}</code></pre></article>`).join("") : `<p>No issues found.</p>`);
+}
+
+const numbered = (code) => code.split("\n").map((l, i) => `${String(i + 1).padStart(4)} | ${l}`).join("\n");
+
+async function review() {
+  const code = $("code").value.trim();
+  const key = $("key").value.trim();
+  if (!code) { $("out").innerHTML = `<p class="error">Paste some code first.</p>`; return; }
+  if (!key) { $("key").closest("details").open = true; $("out").innerHTML = `<p class="error">Add your Anthropic API key to run a live review, or press "Show demo review".</p>`; return; }
+  localStorage.setItem("acr-key", key);
+
+  const btn = $("review");
+  btn.disabled = true; btn.textContent = "Reviewing…";
+  $("out").innerHTML = `<p class="muted">Claude is reading your code…</p>`;
+  try {
+    const { default: Anthropic } = await import("https://esm.sh/@anthropic-ai/sdk");
+    const client = new Anthropic({ apiKey: key, dangerouslyAllowBrowser: true });
+    const focus = { all: "bugs, security issues, performance problems and code quality", bugs: "bugs only", security: "security issues only" }[$("focus").value];
+    const msg = await client.beta.messages.stream({
+      model: MODEL,
+      max_tokens: 64000,
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+      output_config: { effort: "medium", format: { type: "json_schema", schema: SCHEMA } },
+      system: "You are a senior code reviewer. Report only real, specific problems, most severe first. Each fix must be a short corrected code snippet. Use the line numbers shown in the input. Do not invent issues to fill the list.",
+      messages: [{ role: "user", content: `Language: ${$("lang").value}\nReview for: ${focus}\n\n${numbered(code)}` }],
+    }).finalMessage();
+    if (msg.stop_reason === "refusal") throw new Error("Claude declined to review this code.");
+    if (msg.stop_reason === "max_tokens") throw new Error("The review was too long and got cut off. Try a smaller piece of code.");
+    const text = msg.content.filter((b) => b.type === "text").map((b) => b.text).join("");
+    $("out").innerHTML = render(JSON.parse(text));
+  } catch (e) {
+    const status = e?.status;
+    const why = status === 401 ? "The API key was rejected. Check it and try again."
+      : status === 429 ? "Rate limit reached. Wait a minute and try again."
+      : status >= 500 ? "Anthropic's API had a problem. Try again shortly."
+      : e?.message || String(e);
+    $("out").innerHTML = `<p class="error">${esc(why)}</p>`;
+  } finally {
+    btn.disabled = false; btn.textContent = "Review code";
+  }
+}
+
+$("key").value = localStorage.getItem("acr-key") || "";
+$("review").addEventListener("click", review);
+$("demo").addEventListener("click", () => { $("code").value = SAMPLE_CODE; $("out").innerHTML = render(SAMPLE_REVIEW); });
+if (location.search.includes("demo")) $("demo").click();
+
+// Self-check: open with ?selftest and read the console
+if (location.search.includes("selftest")) {
+  const html = render(SAMPLE_REVIEW);
+  console.assert(html.includes("3/10") && html.includes("3 high · 1 medium · 1 low"), "render counts");
+  console.assert(html.indexOf("SQL injection") < html.indexOf("Crash when"), "sorted by severity");
+  console.assert(!render({ summary: "<img>", score: 1, findings: [] }).includes("<img>"), "escapes HTML");
+  console.assert(numbered("a\nb").endsWith("   2 | b"), "line numbers");
+  console.log("selftest done");
+}
+</script>
+</body>
+</html>
