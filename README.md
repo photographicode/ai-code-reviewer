@@ -28,4 +28,4 @@ python -m http.server 8000
 
 Open http://localhost:8000. Add `?selftest` to the URL and check the console for the built-in assertions.
 
-Built by Joel Agith with AI-assisted development (Claude).
+Built by Joel Agith.
